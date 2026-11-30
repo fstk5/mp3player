@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import random
 import time
 import traceback
@@ -42,11 +41,9 @@ def boot():
     sdcard = sdcardio.SDCard(spi, board.D7, 16000000)
     # We can ignore this warning since the Adafruit `SDCard` class implements the functions required.
     # noinspection PyTypeChecker
-    vfs = storage.VfsFat(sdcard)  # ty:ignore[invalid-argument-type]
-    try:
-        os.mkdir("/sd")
-    except:
-        pass
+    vfs = storage.VfsFat(sdcard)
+    if not Path("/sd").exists():
+        Path("/sd").mkdir()
     storage.mount(vfs, "/sd", readonly=False)
     collect()
     return vfs
@@ -61,11 +58,11 @@ def shuffle(lst):
 
 class InputHandler:
     def __init__(
-            self,
-            targetPin: int,
-            audio_manager: AudioManager,
-            seesaw: Seesaw,
-            display_manager: DisplayManager,
+        self,
+        targetPin: int,
+        audio_manager: AudioManager,
+        seesaw: Seesaw,
+        display_manager: DisplayManager,
     ) -> None:
         self.audio_manager = audio_manager
         self.seesaw = seesaw
@@ -81,21 +78,22 @@ class InputHandler:
         self.display_manager = display_manager
 
     def check_button(self) -> None:
-        if self.seesaw.digital_read(self.pin) == 0 and not self.button_was_pressed:
+        is_pressed = self.seesaw.digital_read(self.pin) == 0
+        if is_pressed and not self.button_was_pressed:
             # Button was just pressed down, do not trigger any event yet
             self.press_start_time = time.time_ns()
             self.button_was_pressed = True
             self.hold_triggered = False
 
-        elif self.seesaw.digital_read(self.pin) == 0 and self.button_was_pressed:
+        elif is_pressed and self.button_was_pressed:
             # Button is currently being held down
             if (
-                    not self.hold_triggered
-                    and (time.time_ns() - self.press_start_time) >= self.hold_threshold
+                not self.hold_triggered
+                and (time.time_ns() - self.press_start_time) >= self.hold_threshold
             ):
                 self.hold_action()
 
-        elif self.seesaw.digital_read(self.pin) != 0 and self.button_was_pressed:
+        elif not is_pressed and self.button_was_pressed:
             # Button was just released
             if not self.hold_triggered:
                 self.click_action()
@@ -111,15 +109,13 @@ class InputHandler:
             self.audio_manager.toggle_song_repeat()
 
     def click_action(self) -> None:
-        if self.pin == 1:
+        if self.pin in (0, 1):
             self.audio_manager.toggle_audio()
         elif self.pin == 2:
             self.audio_manager.increase_volume()
         elif self.pin == 3:
             self.audio_manager.change_audio("backward")
-        elif self.pin == 4:
-            self.audio_manager.decrease_volume()
-        elif self.pin == 5:
+        elif self.pin == 20:
             self.audio_manager.change_audio("forward")
 
     def set_should_power_off(self) -> None:
@@ -141,11 +137,7 @@ class AudioManager:
         self.current_decoder = None
         self.reset_audio_list()
 
-        self.audio_out = audiobusio.I2SOut(
-            board.D3,
-            board.D6,
-            board.D2
-        )
+        self.audio_out = audiobusio.I2SOut(board.D3, board.D6, board.D2)
 
         # Volume related setup
         self.volume = -25
@@ -161,9 +153,12 @@ class AudioManager:
         clean_list = []
         try:
             for file in Path("/sd").iterdir():
-                if file.lower().endswith(".wav") or file.lower().endswith(".mp3"):
-                    clean_list.append(file)
+                name = getattr(file, "name", str(file).rsplit("/", 1)[-1])
+                filename = f"/sd/{name}"
+                if filename.lower().endswith(".wav") or filename.lower().endswith(".mp3"):
+                    clean_list.append(filename)
             self.queue = clean_list
+            self.current_progress = -1
             self.shuffle_audio_list()
         except OSError:
             print("Error accessing SD card.")
@@ -174,6 +169,8 @@ class AudioManager:
         shuffle(self.queue)
 
     def toggle_audio(self) -> None:
+        if not self.is_currently_playing:
+            return
         if self.is_paused:
             self.is_paused = False
             if self.audio_out.paused:
@@ -208,32 +205,30 @@ class AudioManager:
         return self.queue[self.current_progress]
 
     def get_repeat_audio(self) -> str:
-        if (
-                not self.queue
-                or self.current_progress < 0
-                or self.current_progress >= len(self.queue)
-        ):
+        if not self.queue or self.current_progress < 0 or self.current_progress >= len(self.queue):
             return ""
-        else:
-            return self.queue[self.current_progress]
+        return self.queue[self.current_progress]
 
     def change_audio(self, skipDirection: str, retry_count: int = 0) -> None:
         audio_file_path = ""
 
         if skipDirection == "forward":
-            audio_file_path = "/sd/" + self.get_next_audio()
+            audio_file_path = self.get_next_audio()
         elif skipDirection == "backward":
-            audio_file_path = "/sd/" + self.get_previous_audio()
+            audio_file_path = self.get_previous_audio()
         elif skipDirection == "restart":
-            audio_file_path = "/sd/" + self.get_repeat_audio()
+            audio_file_path = self.get_repeat_audio()
+        else:
+            audio_file_path = ""
 
-        if not self.queue or audio_file_path == "/sd/":
+        if not self.queue or not audio_file_path:
             audio_file_path = "/assets/empty.wav"
 
         try:
             # Stop current playback if active
             if self.audio_out.playing:
                 self.audio_out.stop()
+            self.current_decoder = None
             time.sleep(AUDIO_STOP_DELAY)
 
             try:
@@ -260,17 +255,20 @@ class AudioManager:
             del data, title, artist
             collect()
 
+            if self.mp3_file:
+                self.mp3_file.close()
+                self.mp3_file = None
+            if self.wav_file:
+                self.wav_file.close()
+                self.wav_file = None
+
             if audio_file_path.lower().endswith(".wav"):
-                if self.wav_file:
-                    self.wav_file.close()
                 self.wav_file = Path(audio_file_path).open("rb")
                 wav_decoder = audiocore.WaveFile(self.wav_file, bytearray(4096))
                 self.current_decoder = wav_decoder
 
             elif audio_file_path.lower().endswith(".mp3"):
-                if self.mp3_file:
-                    self.mp3_file.close()
-                self.mp3_file = Path(audio_file_path).open( "rb")
+                self.mp3_file = Path(audio_file_path).open("rb")
                 mp3_decoder = audiomp3.MP3Decoder(self.mp3_file, bytearray(4096))
                 self.current_decoder = mp3_decoder
 
@@ -280,15 +278,16 @@ class AudioManager:
 
                 # Update DAC for this sample rate while BCLK is actively running
                 self.update_sample_rate(self.current_decoder.sample_rate)
+                self._start_time = time.time()
+                self.is_currently_playing = True
+                self.is_paused = False
             else:
                 if retry_count < len(self.queue):
                     self.change_audio("forward", retry_count + 1)
                 else:
+                    self.current_decoder = None
+                    self.is_currently_playing = False
                     self.current_audio_data = "No Audio", "Check SD Card"
-
-            self._start_time = time.time()
-            self.is_currently_playing = True
-            self.is_paused = False
 
         except Exception as e:
             print(f"Error opening {audio_file_path}. Error: {e}")
@@ -296,6 +295,8 @@ class AudioManager:
                 self.change_audio("forward", retry_count + 1)
             else:
                 print("All files failed to load, falling back to empty audio.")
+                self.current_decoder = None
+                self.is_currently_playing = False
                 self.current_audio_data = "No Audio", "Check SD Card"
 
         del audio_file_path
@@ -351,23 +352,24 @@ class AudioManager:
     def stop_audio(self) -> None:
         if self.audio_out.playing:
             self.audio_out.stop()
+        self.current_decoder = None
         self.is_currently_playing = False
         self.is_paused = False
         self.current_progress = -1
         self.current_audio_data = "Title", "Artist"
         if self.mp3_file:
             self.mp3_file.close()
+            self.mp3_file = None
         if self.wav_file:
             self.wav_file.close()
+            self.wav_file = None
         collect()
 
 
 class DisplayManager:
     def __init__(self, i2c: busio.I2C) -> None:
         display_bus = i2cdisplaybus.I2CDisplayBus(i2c, device_address=0x3C)
-        self.display_device = adafruit_displayio_ssd1306.SSD1306(
-            display_bus, width=128, height=32
-        )
+        self.display_device = adafruit_displayio_ssd1306.SSD1306(display_bus, width=128, height=32)
         self.display = self.display_device
         self.display.auto_refresh = False
         self.display.rotation = 180
@@ -376,15 +378,9 @@ class DisplayManager:
         self.display.root_group = self.splash
 
         self.info_group = displayio.Group()
-        self.title_text = label.Label(
-            terminalio.FONT, text="", color=0xFFFFFF, x=16, y=0
-        )
-        self.artist_text = label.Label(
-            terminalio.FONT, text="", color=0xFFFFFF, x=16, y=8
-        )
-        self.elapsed_text = label.Label(
-            terminalio.FONT, text="", color=0xFFFFFF, x=16, y=24
-        )
+        self.title_text = label.Label(terminalio.FONT, text="", color=0xFFFFFF, x=16, y=0)
+        self.artist_text = label.Label(terminalio.FONT, text="", color=0xFFFFFF, x=16, y=8)
+        self.elapsed_text = label.Label(terminalio.FONT, text="", color=0xFFFFFF, x=16, y=24)
 
         # initialize icons
         title_icon = displayio.OnDiskBitmap("/assets/title.bmp")
@@ -475,12 +471,12 @@ class DisplayManager:
         self.info_group.append(self.elapsed_text)
 
     def update_base_display(
-            self,
-            data: tuple[str, str],
-            elapsed: int,
-            is_paused: bool,
-            is_repeating: bool,
-            voltage: float,
+        self,
+        data: tuple[str, str],
+        elapsed: int,
+        is_paused: bool,
+        is_repeating: bool,
+        voltage: float,
     ) -> None:
         # Safely clear the info_group
         while len(self.info_group) > 0:
@@ -523,7 +519,8 @@ class DisplayManager:
         collect()
 
     def shutdown_display(self) -> None:
-        self.splash.pop()
+        if len(self.splash) > 0:
+            self.splash.pop()
         shutdown_group = displayio.Group()
         shutdown_text = label.Label(
             terminalio.FONT, text="Shutting down...", color=0xFFFFFF, x=16, y=8
@@ -555,26 +552,16 @@ class MP3Player:
         displayio.release_displays()
         self.i2c = board.I2C()
         self.seesaw = Seesaw(self.i2c)
-        pin_mask = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+        pin_mask = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 20)
         self.seesaw.pin_mode_bulk(pin_mask, self.seesaw.INPUT_PULLUP)
         self.audio_manager = AudioManager(self.i2c, self.seesaw)
         self.display_manager = DisplayManager(self.i2c)
         self.input_handlers = [
-            InputHandler(
-                0, self.audio_manager, self.seesaw, self.display_manager
-            ),  # select
-            InputHandler(
-                1, self.audio_manager, self.seesaw, self.display_manager
-            ),  # up
-            InputHandler(
-                2, self.audio_manager, self.seesaw, self.display_manager
-            ),  # left
-            InputHandler(
-                3, self.audio_manager, self.seesaw, self.display_manager
-            ),  # down
-            InputHandler(
-                20, self.audio_manager, self.seesaw, self.display_manager
-            ),  # right
+            InputHandler(0, self.audio_manager, self.seesaw, self.display_manager),  # select
+            InputHandler(1, self.audio_manager, self.seesaw, self.display_manager),  # up
+            InputHandler(2, self.audio_manager, self.seesaw, self.display_manager),  # left
+            InputHandler(3, self.audio_manager, self.seesaw, self.display_manager),  # down
+            InputHandler(20, self.audio_manager, self.seesaw, self.display_manager),  # right
         ]
         self.current_system_voltage = 4.2
         self.battery_pin = analogio.AnalogIn(board.D1)

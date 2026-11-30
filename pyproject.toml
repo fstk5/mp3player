@@ -1,15 +1,11 @@
 [project]
 name = "mp3player"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.14"
 dependencies = [
-    "adafruit-circuitpython-display-text==5.0.6",
-    "adafruit-circuitpython-displayio-ssd1306==3.0.6",
-    "adafruit-circuitpython-pathlib>=1.0.5",
-    "adafruit-circuitpython-sd==3.3.30",
-    "adafruit-circuitpython-seesaw==1.18.2",
-    "adafruit-circuitpython-tlv320==1.4.0",
-    "circuitpython-stubs==10.3.2",
+    "smbus2==0.6.1",
+    "mpv==1.0.8",
+    "gpiod==2.6.0",
 ]
 
 [dependency-groups]

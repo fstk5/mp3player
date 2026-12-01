@@ -4,14 +4,14 @@ version = "0.2.0"
 requires-python = ">=3.14"
 dependencies = [
     "smbus2==0.6.1",
-    "mpv==1.0.8",
     "gpiod==2.6.0",
+    "pillow>=11",
 ]
 
 [dependency-groups]
 dev = [
     "ruff>=0.17.6",
-    "ty>=0.0.109",
+    "ty==0.0.115",
 ]
 
 [tool.ruff]

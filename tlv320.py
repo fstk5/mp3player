@@ -1,16 +1,21 @@
 import time
-import smbus2
+from contextlib import suppress
+
 import gpiod
+import smbus2
 
 I2C_ADDR = 0x18
+
 
 class TLV320Headphone:
     def __init__(self, bus_num=1, rst_pin=23):
         self.bus = smbus2.SMBus(bus_num)
+        self.vol: int = -35
         self._hardware_reset(rst_pin)
         self._init_headphone_44k1()
 
-    def _hardware_reset(self, pin):
+    @staticmethod
+    def _hardware_reset(pin):
         # Toggle RST low -> high using libgpiod v2
         with gpiod.request_lines(
             "/dev/gpiochip0",
@@ -69,6 +74,24 @@ class TLV320Headphone:
     def set_volume_db(self, db):
         """Set digital DAC volume in dB (-63.5 to 0.0 dB)."""
         db = max(-63.5, min(0.0, db))
-        val = int(round(db * 2)) & 0xFF
+        val = round(db * 2) & 0xFF
         self._reg(0, 0x41, val)  # Left DAC digital vol
         self._reg(0, 0x42, val)  # Right DAC digital vol
+
+    def increase_volume(self):
+        self.vol += 2
+        if self.vol > 0:
+            self.vol = 0
+
+        self.set_volume_db(self.vol)
+
+    def decrease_volume(self):
+        self.vol -= 2
+        if self.vol < -48:
+            self.vol = -48
+
+        self.set_volume_db(self.vol)
+
+    def close(self):
+        with suppress(Exception):
+            self.bus.close()
